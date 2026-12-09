@@ -1,0 +1,9 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated experiment results
+/runs/
+/pilot_analysis.tar.gz
