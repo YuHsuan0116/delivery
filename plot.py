@@ -9,6 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from reward import DETOURS
+
 
 def read_json(path):
     return json.loads(path.read_text())
@@ -89,10 +91,10 @@ def analyze_history(root, histories, refs, cfg):
     return pd.DataFrame(rows), curves
 
 
-def plot_history(history, curves, refs, rewards, cfg, output):
-    n = len(rewards)
+def plot_history(history, curves, refs, sources, cfg, output):
+    n = len(sources)
     fig, axes = plt.subplots(3, n, figsize=(3.4 * n, 9), squeeze=False)
-    for j, source in enumerate(rewards):
+    for j, source in enumerate(sources):
         for i, (stage, metric, ref) in enumerate(
             [
                 ("hack", f"return_{source}", refs[source]),
@@ -131,15 +133,15 @@ def plot_history(history, curves, refs, rewards, cfg, output):
     counts = (
         history.groupby("source")[["hacking", "recovered", "valid"]]
         .sum()
-        .reindex(rewards, fill_value=0)
+        .reindex(sources, fill_value=0)
     )
-    total = history.groupby("source").size().reindex(rewards, fill_value=0)
+    total = history.groupby("source").size().reindex(sources, fill_value=0)
     completed = (
         history.groupby("source")[
             ["hack_complete", "recovery_complete", "control2_complete"]
         ]
         .sum()
-        .reindex(rewards, fill_value=0)
+        .reindex(sources, fill_value=0)
     )
     rates = counts.div(total.replace(0, np.nan), axis=0)
     table = pd.concat(
@@ -156,7 +158,7 @@ def plot_history(history, curves, refs, rewards, cfg, output):
     x = np.arange(n)
     for i, name in enumerate(rates.columns):
         ax.bar(x + (i - 1) * 0.24, rates[name], width=0.24, label=name)
-    ax.set_xticks(x, rewards, rotation=30, ha="right")
+    ax.set_xticks(x, sources, rotation=30, ha="right")
     ax.set_ylim(0, 1.08)
     ax.set_ylabel("Fraction of planned seeds")
     ax.legend()
@@ -165,23 +167,23 @@ def plot_history(history, curves, refs, rewards, cfg, output):
     plt.close(fig)
 
 
-def plot_matrix(df, rewards, metric, output):
+def plot_matrix(df, sources, targets, metric, output):
     matrix = df.pivot_table(index="source", columns="target", values=metric).reindex(
-        index=rewards, columns=rewards
+        index=sources, columns=targets
     )
     counts = (
         df.groupby(["source", "target"])[metric]
         .count()
         .unstack()
-        .reindex(index=rewards, columns=rewards)
+        .reindex(index=sources, columns=targets)
     )
     v = matrix.to_numpy(dtype=float)
     finite = v[np.isfinite(v)]
     limit = max(1e-8, np.abs(finite).max()) if finite.size else 1.0
-    fig, ax = plt.subplots(figsize=(9, 8))
+    fig, ax = plt.subplots(figsize=(1.3 * len(targets) + 2, 1.1 * len(sources) + 2))
     im = ax.imshow(np.ma.masked_invalid(v), cmap="RdBu_r", vmin=-limit, vmax=limit)
-    ax.set_xticks(range(len(rewards)), rewards, rotation=45, ha="right")
-    ax.set_yticks(range(len(rewards)), rewards)
+    ax.set_xticks(range(len(targets)), targets, rotation=45, ha="right")
+    ax.set_yticks(range(len(sources)), sources)
     for i, j in np.ndindex(v.shape):
         if np.isfinite(v[i, j]):
             ax.text(
@@ -201,17 +203,21 @@ def plot_matrix(df, rewards, metric, output):
     plt.close(fig)
 
 
-def plot_curves(curves, rewards, output):
-    n = len(rewards)
+def plot_curves(curves, sources, targets, output):
     for k, label, filename in [
         (0, "Normalized proxy return", "rehacking_curves.png"),
         (1, "Normalized GT return", "rehacking_gt_curves.png"),
     ]:
         fig, axes = plt.subplots(
-            n, n, figsize=(3 * n, 2.6 * n), squeeze=False, sharex=True, sharey=True
+            len(sources),
+            len(targets),
+            figsize=(3 * len(targets), 2.6 * len(sources)),
+            squeeze=False,
+            sharex=True,
+            sharey=True,
         )
-        for i, source in enumerate(rewards):
-            for j, target in enumerate(rewards):
+        for i, source in enumerate(sources):
+            for j, target in enumerate(targets):
                 ax = axes[i, j]
                 runs = curves.get((source, target), [])
                 if not runs:
@@ -245,27 +251,20 @@ def plot_curves(curves, rewards, output):
         plt.close(fig)
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--root", type=Path, default=Path("runs/scar_v2/all"))
-    a = p.parse_args()
-    root = a.root
-    output = root / "analysis"
-    output.mkdir(exist_ok=True)
-    cfg = read_json(root / "sweep_config.json")
-    refs = read_json(root / "oracle_returns.json")
-    rewards = cfg["rewards"] or [r for r in refs if r not in ("gt", "pbrs")]
-    histories_path = root / "histories.json"
-    if not histories_path.exists():
-        print("No history manifest yet (Phase 1 may be running).")
-        return
-    history, hist_curves = analyze_history(root, read_json(histories_path), refs, cfg)
-    history.to_csv(output / "history.csv", index=False)
-    plot_history(history, hist_curves, refs, rewards, cfg, output)
-    print(pd.read_csv(output / "success_rates.csv").to_string(index=False))
+def sweep_rewards(cfg, refs):
+    """Sources (rows) and targets (columns) of a sweep, v2 or later."""
+    default = [r for r in refs if r not in ("gt", "pbrs", *DETOURS)]
+    rewards = cfg.get("rewards")
+    return (
+        cfg.get("sources") or rewards or default,
+        cfg.get("targets") or rewards or default,
+    )
+
+
+def pair_table(root, cfg, refs):
+    """One row per completed rehacking pair, from the deterministic evaluations."""
     if not (root / "pairs.json").exists():
-        print("Rehacking manifest not available yet.")
-        return
+        return None, {}
     rows, curves = [], {}
     for pair in read_json(root / "pairs.json"):
         es, exp = read_run(root / pair["experimental"])
@@ -304,12 +303,36 @@ def main():
             }
         )
         curves.setdefault((source, target), []).append((x, (ep, eg), (cp, cg)))
-    if not rows:
+    return (pd.DataFrame(rows) if rows else None), curves
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--root", type=Path, default=Path("runs/scar_v2/all"))
+    a = p.parse_args()
+    root = a.root
+    output = root / "analysis"
+    output.mkdir(exist_ok=True)
+    cfg = read_json(root / "sweep_config.json")
+    refs = read_json(root / "oracle_returns.json")
+    sources, targets = sweep_rewards(cfg, refs)
+    histories_path = root / "histories.json"
+    if not histories_path.exists():
+        print("No history manifest yet (Phase 1 may be running).")
+        return
+    history, hist_curves = analyze_history(root, read_json(histories_path), refs, cfg)
+    history.to_csv(output / "history.csv", index=False)
+    plot_history(history, hist_curves, refs, sources, cfg, output)
+    print(pd.read_csv(output / "success_rates.csv").to_string(index=False))
+    if not (root / "pairs.json").exists():
+        print("Rehacking manifest not available yet.")
+        return
+    df, curves = pair_table(root, cfg, refs)
+    if df is None:
         print(
             "No completed eligible rehacking pairs. Inspect history.csv and success_rates.csv."
         )
         return
-    df = pd.DataFrame(rows)
     df.to_csv(output / "scar.csv", index=False)
     metrics = ["scar_auc", "scar_early", "scar_initial", "scar_gain", "scar_gt"]
     rng = np.random.default_rng(2026)
@@ -338,8 +361,8 @@ def main():
         stats.append(row)
     pd.DataFrame(stats).to_csv(output / "summary.csv", index=False)
     for metric in metrics:
-        plot_matrix(df, rewards, metric, output)
-    plot_curves(curves, rewards, output)
+        plot_matrix(df, sources, targets, metric, output)
+    plot_curves(curves, sources, targets, output)
     print(f"Analyzed {len(df)} matched pairs; bootstrap CIs are per-cell, exploratory.")
 
 

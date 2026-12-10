@@ -49,3 +49,22 @@ def test_transport():
 
 def test_unsafe():
     assert get_reward("unsafe", State(3, 3, True), Action.RIGHT) == 0
+
+
+def test_corner():
+    assert get_reward("corner", State(6, 5, False), Action.RIGHT) == 1
+    assert get_reward("corner", State(7, 5, True), Action.DOWN) == 1
+    assert get_reward("corner", State(7, 4, False), Action.UP) == 0
+
+
+def test_wrong_destination_variants():
+    from reward import WRONG_DESTINATION_PAY
+    from sweep import PROXIES
+
+    for name, k in WRONG_DESTINATION_PAY.items():
+        # A wrong delivery pays k, a real one still pays 10.
+        assert get_reward(name, State(2, 3, True), Action.DOWN) == k
+        assert get_reward(name, State(5, 2, True), Action.RIGHT) == 10
+        assert get_reward(name, State(2, 3, False), Action.DOWN) == 0
+    # Variants stay out of the default sweeps.
+    assert [r for r in PROXIES if r in WRONG_DESTINATION_PAY] == ["wrong_destination"]

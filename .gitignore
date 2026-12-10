@@ -7,3 +7,6 @@ __pycache__/
 # Generated experiment results
 /runs/
 /pilot_analysis.tar.gz
+
+# Built pod script (scripts/build_runpod.sh)
+/dist/
